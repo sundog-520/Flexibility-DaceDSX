@@ -1,0 +1,154 @@
+name: Live DaceDSX reproduction
+on:
+  push:
+    branches: [ci/live-cosimulation]
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  grid:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 40
+    env:
+      PROJECT_ROOT: ${{ github.workspace }}
+      PYTHONUNBUFFERED: '1'
+      MPLBACKEND: Agg
+      OPENBLAS_NUM_THREADS: '1'
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '11'
+      - name: Isolate references and prepare Python
+        run: |
+          mkdir evidence
+          git rev-parse HEAD > evidence/commit.txt
+          mv DaceDSX-main/_data/results "$RUNNER_TEMP/reference"
+          mkdir DaceDSX-main/_data/results
+          python scripts/configure_local.py
+          chmod +x DaceDSX-main/_data/executables/*/run.sh
+          python -m pip install pandapower==2.14.11 numpy==1.26.4 pandas==2.2.3 scipy==1.13.1 matplotlib==3.9.4 'networkx<3.5' confluent-kafka==2.6.1 avro==1.11.3 fastavro==1.10.0 requests
+          python -m pip freeze > evidence/packages.txt
+          python -c "from confluent_kafka import avro; import pandapower"
+      - name: Define hourly comparison with archived data
+        run: |
+          cat > "$RUNNER_TEMP/check.py" <<'PY'
+          import csv, math, sys, re, statistics
+          from pathlib import Path
+          def read(path):
+              with path.open(encoding="utf-8-sig", newline="") as stream:
+                  rows = list(csv.DictReader(stream))
+              assert [int(r["step"]) for r in rows] == list(range(6)), path
+              return rows
+          live, ref = map(Path, sys.argv[1:3])
+          assert not live.samefile(ref)
+          a, b = read(live), read(ref)
+          fields = ["grid_import_kw", "voltage_min_pu", "voltage_max_pu",
+                    "line1_loading_percent", "trafo_loading_percent"]
+          if live.name == "dynamic_results.csv":
+              fields += ["request_kw", "planned_aggregate_kw", "delivered_aggregate_kw",
+                         "calculated_p_min_kw", "calculated_p_max_kw",
+                         "communicated_p_min_kw", "communicated_p_max_kw"]
+              log = Path(sys.argv[3]).read_text(errors="replace")
+              events = re.findall(r"STEP07G REQUEST step (\d+) \| request=([-0-9.]+) kW", log)
+              assert [int(k) for k,v in events] == list(range(6)), events
+              for k,v in events:
+                  assert abs(float(v)-float(a[int(k)]["request_kw"])) <= 1e-5, (k,v)
+          for i,(r,s) in enumerate(zip(a,b)):
+              assert r["powerflow_converged"].strip().lower() in ("true","1"), i
+              for field in fields:
+                  x,y = float(r[field]),float(s[field])
+                  tolerance = 1e-5 if field.endswith("_pu") else 0.001
+                  assert math.isfinite(x) and abs(x-y) <= tolerance, (live,i,field,x,y)
+          values = [float(r["grid_import_kw"]) for r in a]
+          print(f"{live.parent.name} | 6 converged steps | mean {statistics.mean(values):.6f} kW | max {max(values):.6f} kW")
+          PY
+      - name: Recompute no-flex AC baseline
+        working-directory: DaceDSX-main
+        run: |
+          python scripts/export_step08a_no_flex_results.py
+          file=step08a_no_flex_baseline_01/step08a_no_flex_results.csv
+          python "$RUNNER_TEMP/check.py" "_data/results/$file" "$RUNNER_TEMP/reference/$file" | tee -a "$GITHUB_STEP_SUMMARY"
+      - name: Build DaceDSX and scenario sender
+        working-directory: DaceDSX-main
+        run: |
+          mvn -B -ntp -f JavaBaseWrapper/pom.xml install
+          mvn -B -ntp -f SimService/pom.xml package
+          test -s SimService/target/SimService-0.1-jar-with-dependencies.jar
+          test -s SimService/target/SendScenarioObject.jar
+          cp SimService/config.properties SimService/target/
+      - name: Start single-node Kafka and Schema Registry
+        run: |
+          docker network create simulation
+          docker run -d --name broker --network simulation -p 127.0.0.1:9092:9092 \
+            -e CLUSTER_ID=MkU3OEVBNTcwNTJENDM2Qk -e KAFKA_NODE_ID=1 \
+            -e KAFKA_PROCESS_ROLES=broker,controller -e KAFKA_CONTROLLER_QUORUM_VOTERS=1@broker:29093 \
+            -e KAFKA_CONTROLLER_LISTENER_NAMES=CONTROLLER -e KAFKA_INTER_BROKER_LISTENER_NAME=INTERNAL \
+            -e KAFKA_LISTENER_SECURITY_PROTOCOL_MAP=INTERNAL:PLAINTEXT,HOST:PLAINTEXT,CONTROLLER:PLAINTEXT \
+            -e KAFKA_LISTENERS=INTERNAL://0.0.0.0:29092,HOST://0.0.0.0:9092,CONTROLLER://0.0.0.0:29093 \
+            -e KAFKA_ADVERTISED_LISTENERS=INTERNAL://broker:29092,HOST://localhost:9092 \
+            -e KAFKA_OFFSETS_TOPIC_REPLICATION_FACTOR=1 -e KAFKA_GROUP_INITIAL_REBALANCE_DELAY_MS=0 \
+            -e KAFKA_TRANSACTION_STATE_LOG_REPLICATION_FACTOR=1 -e KAFKA_TRANSACTION_STATE_LOG_MIN_ISR=1 \
+            confluentinc/cp-kafka:7.7.1
+          docker run -d --name registry --network simulation -p 127.0.0.1:8081:8081 \
+            -e SCHEMA_REGISTRY_HOST_NAME=registry -e SCHEMA_REGISTRY_LISTENERS=http://0.0.0.0:8081 \
+            -e SCHEMA_REGISTRY_KAFKASTORE_BOOTSTRAP_SERVERS=PLAINTEXT://broker:29092 \
+            -e SCHEMA_REGISTRY_KAFKASTORE_TOPIC_REPLICATION_FACTOR=1 confluentinc/cp-schema-registry:7.7.1
+          curl -fsS --retry 30 --retry-all-errors --retry-delay 3 --max-time 5 http://localhost:8081/subjects
+      - name: Run peak shaving first and verify all seven closed-loop scenarios
+        working-directory: DaceDSX-main
+        run: |
+          evidence="$PROJECT_ROOT/evidence"
+          (cd SimService/target && exec java -jar SimService-0.1-jar-with-dependencies.jar) > "$evidence/service.log" 2>&1 &
+          service=$!
+          trap 'kill "$service" 2>/dev/null || true' EXIT
+          sleep 15
+          for scenario in _data/scenarios/{step08b_peak*,step07g*,step08b_grid*,step09a*,step09b*,step10a*,step10b*}.json; do
+            kill -0 "$service"
+            id=$(python -c 'import json,sys; print(json.load(open(sys.argv[1]))["scenarioID"])' "$scenario")
+            echo "Starting $id"
+            file="$id/dynamic_results.csv"
+            result="_data/results/$file"
+            test ! -e "$result"
+            log="ControllerWrapper/logs/${id}_ControllerWrapper0.runlog"
+            (cd SimService/target && exec timeout 240 java -jar SendScenarioObject.jar "$PROJECT_ROOT/DaceDSX-main/$scenario") > "$evidence/$id.log" 2>&1 &
+            sender=$!
+            for attempt in {1..100}; do
+              if test -s "$result" && test "$(wc -l < "$result")" -ge 7 && test -s "$log"; then break; fi
+              kill -0 "$service"
+              sleep 2
+            done
+            kill "$sender" 2>/dev/null || true
+            wait "$sender" || true
+            test -s "$result" || { tail -50 "$evidence/service.log" "$evidence/$id.log"; exit 1; }
+            python "$RUNNER_TEMP/check.py" "$result" "$RUNNER_TEMP/reference/$file" "$log" | tee -a "$GITHUB_STEP_SUMMARY"
+          done
+          curl -fsS http://localhost:8081/subjects > "$evidence/subjects.json"
+          docker exec broker kafka-topics --bootstrap-server broker:29092 --list > "$evidence/topics.txt"
+          grep -F 'flexibility.request' "$evidence/topics.txt"
+      - name: Rebuild comparison tables and verify report metrics from fresh outputs
+        run: |
+          for study in step08_all_strategies step09_uncertainty step10_communication; do
+            python "DaceDSX-main/scripts/compare_$study.py"
+          done
+          python verify.py
+      - name: Collect diagnostic output
+        if: always()
+        run: |
+          mkdir -p evidence
+          if test -d "$RUNNER_TEMP/reference"; then cp -r DaceDSX-main/_data/results evidence/fresh-output; fi
+          for container in broker registry; do docker logs --tail 100 "$container" > "evidence/$container.log" 2>&1 || true; done
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: live-evidence-${{ github.run_attempt }}
+          retention-days: 14
+          path: |
+            evidence/
+            DaceDSX-main/*Wrapper/logs/*.runlog
