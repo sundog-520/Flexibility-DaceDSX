@@ -1,0 +1,34 @@
+{
+  "scenarioID": "flexability_native_smoke",
+  "domainReferences": {},
+  "simulationStart": 0,
+  "simulationEnd": 6000,
+  "execution": {
+    "randomSeed": 23,
+    "syncedParticipants": 1,
+    "constraints": "",
+    "priority": 0
+  },
+  "buildingBlocks": [
+    {
+      "instanceID": "FlexAbilityWrapper0",
+      "type": "FlexAbilityWrapper",
+      "layer": "micro",
+      "domain": "energy",
+      "stepLength": 1000,
+      "parameters": {
+        "request_source": "profile"
+      },
+      "resources": {
+        "file:///../_data/resources/flexability_config.json": "FlexibilityConfig"
+      },
+      "results": {},
+      "synchronized": true,
+      "isExternal": false,
+      "responsibilities": [],
+      "observers": []
+    }
+  ],
+  "translators": [],
+  "projectors": []
+}

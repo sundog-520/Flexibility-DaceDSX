@@ -1,0 +1,11 @@
+__pycache__/
+*.pyc
+.venv/
+.env
+*.log
+*.runlog
+target/
+logs/
+/results*/
+DaceDSX-main/SimService/config.properties
+DaceDSX-main/pandapowerWrapper/config.properties

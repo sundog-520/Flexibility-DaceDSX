@@ -1,0 +1,11 @@
+section,scenario,primary_metric,value
+Control,No-Flex,mean_grid_import_kw,67.22260733106624
+Control,Midpoint,mean_grid_import_kw,71.46615760828028
+Control,Greedy-Min-Import,mean_grid_import_kw,49.04901191352874
+Control,Peak-Shaving-60kW,mean_grid_import_kw,59.96508768788959
+Uncertainty,Normal,mean_abs_target_error_kw,0.0354659051690203
+Uncertainty,Battery-Derating,mean_abs_target_error_kw,0.872086218102685
+Uncertainty,EV-Dropout,mean_abs_target_error_kw,1.3919283877337645
+Communication,Normal,max_comm_error_bound_kw,0.0
+Communication,One-Step-Delay,max_comm_error_bound_kw,24.731879
+Communication,Packet-Loss,max_comm_error_bound_kw,22.340949

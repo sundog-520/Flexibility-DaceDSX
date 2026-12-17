@@ -1,0 +1,71 @@
+{
+  "scenarioID": "step09a_ev_dropout_01",
+  "domainReferences": {},
+  "simulationStart": 0,
+  "simulationEnd": 6000,
+  "execution": {
+    "randomSeed": 42,
+    "syncedParticipants": 2,
+    "constraints": "",
+    "priority": 0
+  },
+  "buildingBlocks": [
+    {
+      "instanceID": "FlexAbilityWrapper0",
+      "type": "FlexAbilityWrapper",
+      "layer": "micro",
+      "domain": "energy",
+      "stepLength": 1000,
+      "parameters": {
+        "request_source": "topic",
+        "applied_feedback_source": "topic"
+      },
+      "resources": {
+        "file:///../_data/resources/flexability_config.json": "FlexibilityConfig"
+      },
+      "results": {},
+      "synchronized": true,
+      "isExternal": false,
+      "responsibilities": [],
+      "observers": []
+    },
+    {
+      "instanceID": "PandapowerWrapper0",
+      "type": "pandapowerWrapper",
+      "layer": "micro",
+      "domain": "energy",
+      "stepLength": 1000,
+      "parameters": {
+        "flex_dispatch_source": "topic",
+        "uncertainty_mode": "ev_dropout",
+        "ev_dropout_steps": "2,3"
+      },
+      "resources": {
+        "file:///../_data/resources/pandapower_dynamic/network.json": "Network"
+      },
+      "results": {},
+      "synchronized": true,
+      "isExternal": false,
+      "responsibilities": [],
+      "observers": []
+    },
+    {
+      "instanceID": "ControllerWrapper0",
+      "type": "ControllerWrapper",
+      "layer": "micro",
+      "domain": "energy",
+      "stepLength": 1000,
+      "parameters": {
+        "controller_mode": "peak_shaving"
+      },
+      "resources": {},
+      "results": {},
+      "synchronized": false,
+      "isExternal": false,
+      "responsibilities": [],
+      "observers": []
+    }
+  ],
+  "translators": [],
+  "projectors": []
+}
