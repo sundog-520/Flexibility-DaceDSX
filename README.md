@@ -1,26 +1,63 @@
-# Flexibility co-simulation study
+# Flexibility aggregation with DaceDSX
 
-Simulation-based extension of flexibility concept for aggregated distributed energy systems
+[![Portable tests](https://github.com/sundog-520/Flexibility-DaceDSX/actions/workflows/verify.yml/badge.svg?branch=main)](https://github.com/sundog-520/Flexibility-DaceDSX/actions/workflows/verify.yml)
+[![Live co-simulation](https://github.com/sundog-520/Flexibility-DaceDSX/actions/workflows/live.yml/badge.svg)](https://github.com/sundog-520/Flexibility-DaceDSX/actions/workflows/live.yml)
 
-This research snapshot contains the standalone five-resource model, DaceDSX integration sources and archived evaluation CSVs. It uses the supplied project archive with the November 25 STEP06 validation patch. The patch restores the smoke scenario and updates the API test expectation. The simulation algorithms are unchanged.
+**Simulation-based extension of flexibility concept for aggregated distributed energy systems**
 
-## Quick check
+Runze Zhu · Projektarbeit · FAU Erlangen-Nürnberg
 
-From the repository root, with Python 3.12 and no third-party packages:
+How closely can a fleet of five distributed energy resources track a 60 kW grid import target? In this six-step study, peak shaving reduced maximum grid import from **69.879 to 60.002 kW**. When the EV became unavailable for two steps, the peak reached **64.371 kW**. The difference shows why a controller needs to distinguish planned power from delivered power.
 
-    python3 scripts/configure_local.py
-    python3 verify.py
+[Reproduce the study](docs/reproduction.md) · [Inspect the scenario files](DaceDSX-main/_data/scenarios/) · [Review proposed TA5 requirements](docs/TA5.md)
 
-Use a fresh checkout. The first command generates two machine-specific property files from templates for later integration work. The second runs the existing zero-argument test functions directly with assertions enabled, validates the smoke scenario structure and runs the standalone example. It writes results_all_der/*.csv and checks device limits, clipping and aggregate consistency. The standalone requests differ from the grid scenarios.
+## How the simulation works
 
-The last checks recompute selected indicators from the supplied hourly records under DaceDSX-main/_data/results. They compare mean and maximum grid import (Table 4.1), target and delivery errors (4.2), and communication bound errors, delivery errors and target MAE (4.3) to the report at its displayed precision. Units are kW. Archived CSV checks cannot establish fresh AC power-flow execution.
+A stationary battery, an electric vehicle, a photovoltaic system, a household load and a heat pump each report a feasible power interval. Positive power denotes consumption or charging. Negative power denotes injection or discharge.
 
-## GitHub Actions
+1. The [fleet model](all_der_fleet.py) sums the lower and upper limits separately.
+2. The [controller](DaceDSX-main/ControllerWrapper/ControllerWrapper.py) sends a fleet request. For peak shaving it subtracts a baseline-derived background profile from 60 kW and clips the result to the communicated limits.
+3. The [disaggregator](interval_disaggregation.py) clips the request to the current feasible range and assigns each device the same fraction of its interval width, starting at its own lower bound.
+4. The [grid wrapper](DaceDSX-main/pandapowerWrapper/) applies the dispatch, solves the AC power flow and returns the applied device powers. The [flexibility wrapper](DaceDSX-main/FlexAbilityWrapper/) records the outcome and updates the fleet. DaceDSX synchronizes the two wrappers. The controller responds to Kafka messages.
 
-The workflow requests Ubuntu with Python 3.11 and 3.12 on push, pull request or manual dispatch. Inspect both job logs and download the standalone CSV artifacts. Record the commit SHA, run URL and environment with the result. A local check has run on Python 3.12 only. Remote jobs remain unverified.
+## Results
 
-## Live integration follow-up
+![Six hourly steps. Peak shaving tracks 60 kW closely. Greedy control starts near 14 kW and ends near 60 kW.](docs/grid-import.png)
 
-Use a separate working copy to protect the reference CSVs. Set PROJECT_ROOT to the absolute checkout directory and see DaceDSX-main/README_Flexibility_Project.md for historical scenario instructions. Those instructions describe the original workstation and may reference omitted artifacts. This trimmed distribution excludes compiled JARs, unrelated examples, runtime logs, caches and the old archive. Preserve upstream license notices. DaceDSX upstream: https://github.com/cs7org/DaceDSX
+| Strategy | Mean import (kW) | Maximum import (kW) |
+| --- | ---: | ---: |
+| No flexibility control | 67.223 | 69.879 |
+| Midpoint | 71.466 | 79.654 |
+| Greedy minimum import | 49.049 | 60.057 |
+| Peak shaving | 59.965 | 60.002 |
 
-Full integration still requires a compatible Kafka and Schema Registry deployment, Java/Maven build of SimService and the scenario sender, and Python wrapper dependencies including pandapower. Confirm local paths and executable permissions before launching. Start with the STEP08 peak-shaving scenario. Check six synchronized steps, controller messages, converged AC power flows and newly generated grid imports against the reference. Repeat with the remaining scenarios before claiming full reproduction. The supplied CI does not launch these services or test generalization to other networks.
+Greedy control achieved the lowest mean import. Peak shaving tracked the target most closely, with a mean absolute error of 0.035 kW. The target is a reference for the controller, not a guaranteed grid limit.
+
+| Change to peak shaving | Mean absolute target error (kW) | Maximum absolute delivery error (kW) |
+| --- | ---: | ---: |
+| Normal operation | 0.035 | 0.000 |
+| Battery power reduced by 50% at steps 2 and 3 | 0.872 | 2.560 |
+| EV unavailable at steps 2 and 3 | 1.392 | 4.388 |
+| One-step delay | 0.035 | 0.000 |
+| Last value held at steps 2 and 3 | 0.035 | 0.000 |
+
+The communication cases substitute stale bounds in software. The maximum lower-bound errors reached 24.732 and 22.341 kW respectively, yet requests remained feasible in these traces. This experiment does not measure Kafka reliability. The results cover one network, five devices and a fixed six-step reference profile. Other fleets and longer horizons require new tests.
+
+[Strategy data](DaceDSX-main/_data/results/step08_all_strategies/per_step_comparison.csv) · [Execution disturbances](DaceDSX-main/_data/results/step09_uncertainty_comparison/uncertainty_per_step.csv) · [Communication cases](DaceDSX-main/_data/results/step10_communication_comparison/communication_per_step.csv)
+
+## Run the checks
+
+From the repository root in a clean checkout, use Python 3.11 or 3.12 with no extra packages.
+
+```bash
+python3 scripts/configure_local.py
+python3 verify.py
+```
+
+This runs 65 tests, validates the adapter structure, runs the standalone example and checks selected report metrics against archived CSVs. For new power flows, follow the [live workflow instructions](docs/reproduction.md#live-run).
+
+[GitHub Actions run 50132093456](https://github.com/sundog-520/Flexibility-DaceDSX/actions/runs/50132093456) rebuilt the Java components and ran one baseline and seven closed-loop scenarios. All 48 power flows converged. The [tested revision](https://github.com/sundog-520/Flexibility-DaceDSX/commit/fe3bfda1a1be3d2aa44f4df1a342b5c13d509b9e) identifies the code used for this result. Badges show current workflow status.
+
+## Attribution
+
+This project builds on [DaceDSX](https://github.com/cs7org/DaceDSX). See the [upstream license](DaceDSX-main/LICENSE) and notices in individual components. Some adapter names and configuration paths retain the original spelling `FlexAbility` for compatibility.
